@@ -105,6 +105,10 @@ class RoomStoreBase {
     if (room.players.some(player => player.id === playerId)) {
       return { error: ['PLAYER_ALREADY_JOINED', 'This player is already in the room.'] };
     }
+    // Rounds only know the players seated when they started, so newcomers wait for the lobby.
+    if (!['lobby', 'finished'].includes(room.status)) {
+      return { error: ['ROOM_IN_PROGRESS', 'A match is in progress; join when it ends.'] };
+    }
     const resumeToken = token();
     const player = {
       id: playerId,

@@ -290,7 +290,10 @@ export function saveAnswerFeedback(db, feedback, now = new Date().toISOString())
 export function recordMultiplayerMatch(db, record, now = new Date().toISOString()) {
   db.exec('BEGIN IMMEDIATE;');
   try {
-    for (const player of record.players) upsertPlayer(db, player.id, now);
+    // Players who left before the match ended still appear in its earlier rounds.
+    const playerIds = new Set(record.players.map(player => player.id));
+    for (const round of record.rounds) for (const player of round.players) playerIds.add(player.playerId);
+    for (const playerId of playerIds) upsertPlayer(db, playerId, now);
     db.prepare(`
       INSERT INTO multiplayer_matches(id, room_code, difficulty, best_of, status, winner_player_id, started_at, finished_at)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?)

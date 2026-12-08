@@ -313,13 +313,10 @@ export function createMultiplayerServer(httpServer, {
   });
 
   function startRoundState(room) {
-    if (
-      room.status !== 'countdown'
-      || room.players.length < 2
-      || room.players.length > room.settings.maxPlayers
-    ) return { changed: false };
+    if (room.status !== 'countdown' || room.players.length > room.settings.maxPlayers) return { changed: false };
 
-    if (room.players.some(player => !player.connected)) {
+    // A player who left or is still away ends the match: a round needs two players present.
+    if (room.players.length < 2 || room.players.some(player => !player.connected)) {
       room.status = 'lobby';
       room.match = null;
       room.countdownEndsAt = null;

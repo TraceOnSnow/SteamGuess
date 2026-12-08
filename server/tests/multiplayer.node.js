@@ -9,7 +9,7 @@ import { io as createClient } from 'socket.io-client';
 import { createMultiplayerServer } from '../multiplayer/index.js';
 import { difficultyPool } from '../multiplayer/catalog.js';
 import { settingsSchema } from '../multiplayer/protocol.js';
-import { openDatabase } from '../database.js';
+import { openDatabase, recordMultiplayerMatch } from '../database.js';
 
 const cleanup = [];
 afterEach(async () => { while (cleanup.length) await cleanup.pop()(); });
@@ -165,5 +165,65 @@ describe('multiplayer server', () => {
     await emit(a, 'lobby:set-ready', { roomId: room.id, ready: true, commandId: 'command_dc_ready_a' }); await emit(b, 'lobby:set-ready', { roomId: room.id, ready: true, commandId: 'command_dc_ready_b' });
     const playingPromise = waitForWhere(a, 'room:snapshot', value => value.status === 'playing'); await emit(a, 'match:start', { roomId: room.id, commandId: 'command_dc_start' }); await playingPromise;
     const endedPromise = waitFor(a, 'round:ended'); b.close(); const ended = await endedPromise; assert.equal(ended.reason, 'disconnect_timeout'); assert.equal(ended.winnerPlayerId, created.data.playerId);
+  });
+  it('refuses to seat a new player while a match is under way', { timeout: 5_000 }, async () => {
+    const { connect } = await fixture(); const a = connect(); const b = connect(); const c = connect();
+    cleanup.push(async () => { a.close(); b.close(); c.close(); });
+    await Promise.all([waitFor(a, 'connect'), waitFor(b, 'connect'), waitFor(c, 'connect')]);
+    const created = await emit(a, 'room:create', { playerId: 'player_late_alpha_123', displayName: 'A', settings: { difficulty: 'normal', bestOf: 1, roundTimeSeconds: 120 }, commandId: 'command_late_create' });
+    const room = created.data.room;
+    await emit(b, 'room:join', { playerId: 'player_late_bravo_456', roomCode: room.code, displayName: 'B', commandId: 'command_late_join_b' });
+    await emit(a, 'lobby:set-ready', { roomId: room.id, ready: true, commandId: 'command_late_ready_a' });
+    await emit(b, 'lobby:set-ready', { roomId: room.id, ready: true, commandId: 'command_late_ready_b' });
+    const playingPromise = waitForWhere(a, 'room:snapshot', value => value.status === 'playing');
+    await emit(a, 'match:start', { roomId: room.id, commandId: 'command_late_start' });
+    const playing = await playingPromise;
+    // A latecomer used to be added to the room but not to the round; ending the round then threw
+    // inside the room mutation and the room stayed in "playing" for good.
+    const late = await emit(c, 'room:join', { playerId: 'player_late_charlie_789', roomCode: room.code, displayName: 'C', commandId: 'command_late_join_c' });
+    assert.equal(late.ok, false); assert.equal(late.error.code, 'ROOM_IN_PROGRESS');
+    const endedPromise = waitFor(a, 'round:ended');
+    const guessed = await emit(a, 'round:guess', { roomId: room.id, roundId: playing.activeRound.id, guessAppId: 10, commandId: 'command_late_guess_a' });
+    assert.equal(guessed.ok, true);
+    const ended = await endedPromise; assert.equal(ended.winnerPlayerId, created.data.playerId);
+    const afterMatch = await emit(c, 'room:join', { playerId: 'player_late_charlie_789', roomCode: room.code, displayName: 'C', commandId: 'command_late_join_c2' });
+    assert.equal(afterMatch.ok, true);
+  });
+
+  it('returns to the lobby when a best-of match is left with a single player', { timeout: 5_000 }, async () => {
+    const { connect } = await fixture(); const a = connect(); const b = connect(); cleanup.push(async () => { a.close(); b.close(); });
+    await Promise.all([waitFor(a, 'connect'), waitFor(b, 'connect')]);
+    const created = await emit(a, 'room:create', { playerId: 'player_left_alpha_123', displayName: 'A', settings: { difficulty: 'normal', bestOf: 3, roundTimeSeconds: 120 }, commandId: 'command_left_create' });
+    const room = created.data.room;
+    await emit(b, 'room:join', { playerId: 'player_left_bravo_456', roomCode: room.code, displayName: 'B', commandId: 'command_left_join' });
+    await emit(a, 'lobby:set-ready', { roomId: room.id, ready: true, commandId: 'command_left_ready_a' });
+    await emit(b, 'lobby:set-ready', { roomId: room.id, ready: true, commandId: 'command_left_ready_b' });
+    const playingPromise = waitForWhere(a, 'room:snapshot', value => value.status === 'playing');
+    await emit(a, 'match:start', { roomId: room.id, commandId: 'command_left_start' });
+    await playingPromise;
+    // B leaves mid-round: A wins the round, but the next round can never start with one player.
+    const lobbyPromise = waitForWhere(a, 'room:snapshot', value => value.status === 'lobby');
+    const left = await emit(b, 'room:leave', { roomId: room.id, commandId: 'command_left_leave' }); assert.equal(left.ok, true);
+    const lobby = await lobbyPromise;
+    assert.equal(lobby.match, null); assert.equal(lobby.players.length, 1); assert.equal(lobby.players[0].ready, false);
+  });
+
+  it('stores a finished match even when a round player has since left the room', { timeout: 5_000 }, () => {
+    const dbPath = join(tmpdir(), `steamguess-record-${randomUUID()}.sqlite`);
+    cleanup.push(async () => { for (const suffix of ['', '-wal', '-shm']) rmSync(dbPath + suffix, { force: true }); });
+    const db = openDatabase(dbPath);
+    const at = new Date(0).toISOString();
+    const round = (id, number, winner, playerIds) => ({ id, roundNumber: number, answerAppId: 10, winnerPlayerId: winner, endReason: 'correct', startedAt: at, finishedAt: at, players: playerIds.map(playerId => ({ playerId, outcome: playerId === winner ? 'won' : 'lost', guesses: [10] })) });
+    recordMultiplayerMatch(db, {
+      id: 'match_left_player', roomCode: 'ABCDE', difficulty: 'normal', bestOf: 3, status: 'finished', winnerPlayerId: 'player_rec_bravo', startedAt: at, finishedAt: at,
+      players: ['player_rec_bravo', 'player_rec_charlie'].map(id => ({ id, displayName: id, score: id === 'player_rec_bravo' ? 2 : 0, outcome: id === 'player_rec_bravo' ? 'won' : 'lost', reconnectCount: 0 })),
+      rounds: [
+        round('round_rec_1', 1, 'player_rec_alpha', ['player_rec_alpha', 'player_rec_bravo', 'player_rec_charlie']),
+        round('round_rec_2', 2, 'player_rec_bravo', ['player_rec_bravo', 'player_rec_charlie']),
+        round('round_rec_3', 3, 'player_rec_bravo', ['player_rec_bravo', 'player_rec_charlie']),
+      ],
+    });
+    assert.equal(db.prepare('SELECT COUNT(*) AS count FROM multiplayer_round_players').get().count, 7);
+    db.close();
   });
 });
