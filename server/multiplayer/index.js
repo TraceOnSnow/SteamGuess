@@ -273,10 +273,11 @@ export function createMultiplayerServer(httpServer, {
       endReason: reason,
       startedAt: new Date(round.startedAt).toISOString(),
       finishedAt: new Date(now()).toISOString(),
-      players: room.players.map(player => ({
-        playerId: player.id,
-        outcome: winnerPlayerId === player.id ? 'won' : winnerPlayerId ? 'lost' : 'draw',
-        guesses: round.players[player.id].guesses,
+      // Everyone dealt into the round, including a player who has since left the room.
+      players: Object.entries(round.players).map(([playerId, state]) => ({
+        playerId,
+        outcome: winnerPlayerId === playerId ? 'won' : winnerPlayerId ? 'lost' : 'draw',
+        guesses: state.guesses,
       })),
     });
     const target = Math.ceil(room.settings.bestOf / 2);

@@ -208,6 +208,29 @@ describe('multiplayer server', () => {
     assert.equal(lobby.match, null); assert.equal(lobby.players.length, 1); assert.equal(lobby.players[0].ready, false);
   });
 
+  it('keeps the guesses of a player who left before the round ended', { timeout: 5_000 }, async () => {
+    const { connect, dbPath } = await fixture(); const a = connect(); const b = connect(); const c = connect();
+    cleanup.push(async () => { a.close(); b.close(); c.close(); });
+    await Promise.all([waitFor(a, 'connect'), waitFor(b, 'connect'), waitFor(c, 'connect')]);
+    const created = await emit(a, 'room:create', { playerId: 'player_kept_alpha_123', displayName: 'A', settings: { difficulty: 'normal', bestOf: 1, roundTimeSeconds: 120 }, commandId: 'command_kept_create' });
+    const room = created.data.room;
+    await emit(b, 'room:join', { playerId: 'player_kept_bravo_456', roomCode: room.code, displayName: 'B', commandId: 'command_kept_join_b' });
+    await emit(c, 'room:join', { playerId: 'player_kept_charlie_789', roomCode: room.code, displayName: 'C', commandId: 'command_kept_join_c' });
+    for (const [socket, name] of [[a, 'a'], [b, 'b'], [c, 'c']]) await emit(socket, 'lobby:set-ready', { roomId: room.id, ready: true, commandId: `command_kept_ready_${name}` });
+    const playingPromise = waitForWhere(a, 'room:snapshot', value => value.status === 'playing');
+    await emit(a, 'match:start', { roomId: room.id, commandId: 'command_kept_start' });
+    const playing = await playingPromise;
+    await emit(c, 'round:guess', { roomId: room.id, roundId: playing.activeRound.id, guessAppId: 30, commandId: 'command_kept_guess_c' });
+    await emit(c, 'room:leave', { roomId: room.id, commandId: 'command_kept_leave_c' });
+    const endedPromise = waitFor(a, 'match:ended');
+    await emit(a, 'round:guess', { roomId: room.id, roundId: playing.activeRound.id, guessAppId: 10, commandId: 'command_kept_guess_a' });
+    await endedPromise;
+    const stored = openDatabase(dbPath);
+    const rows = stored.prepare('SELECT player_id, guess_count FROM multiplayer_round_players ORDER BY player_id').all();
+    stored.close();
+    assert.deepEqual(rows.map(row => [row.player_id, row.guess_count]), [['player_kept_alpha_123', 1], ['player_kept_bravo_456', 0], ['player_kept_charlie_789', 1]]);
+  });
+
   it('stores a finished match even when a round player has since left the room', { timeout: 5_000 }, () => {
     const dbPath = join(tmpdir(), `steamguess-record-${randomUUID()}.sqlite`);
     cleanup.push(async () => { for (const suffix of ['', '-wal', '-shm']) rmSync(dbPath + suffix, { force: true }); });
