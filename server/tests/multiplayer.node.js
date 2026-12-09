@@ -231,6 +231,31 @@ describe('multiplayer server', () => {
     assert.deepEqual(rows.map(row => [row.player_id, row.guess_count]), [['player_kept_alpha_123', 1], ['player_kept_bravo_456', 0], ['player_kept_charlie_789', 1]]);
   });
 
+  it('starts the rematch when the only player who had not accepted leaves', { timeout: 5_000 }, async () => {
+    const { connect } = await fixture();
+    const a = connect(); const b = connect(); const c = connect();
+    cleanup.push(async () => { a.close(); b.close(); c.close(); });
+    await Promise.all([waitFor(a, 'connect'), waitFor(b, 'connect'), waitFor(c, 'connect')]);
+    const created = await emit(a, 'room:create', { playerId: 'player_rematch_alpha_1', displayName: 'A', settings: { difficulty: 'normal', bestOf: 1, maxPlayers: 3, roundTimeSeconds: 120 }, commandId: 'command_rematch_create' });
+    const room = created.data.room;
+    await emit(b, 'room:join', { playerId: 'player_rematch_bravo_2', roomCode: room.code, displayName: 'B', commandId: 'command_rematch_join_b' });
+    await emit(c, 'room:join', { playerId: 'player_rematch_charlie_3', roomCode: room.code, displayName: 'C', commandId: 'command_rematch_join_c' });
+    for (const [socket, name] of [[a, 'a'], [b, 'b'], [c, 'c']]) await emit(socket, 'lobby:set-ready', { roomId: room.id, ready: true, commandId: `command_rematch_ready_${name}` });
+    const playingPromise = waitForWhere(a, 'room:snapshot', value => value.status === 'playing');
+    await emit(a, 'match:start', { roomId: room.id, commandId: 'command_rematch_start' });
+    const playing = await playingPromise;
+    const finishedPromise = waitForWhere(a, 'room:snapshot', value => value.status === 'finished');
+    await emit(a, 'round:guess', { roomId: room.id, roundId: playing.activeRound.id, guessAppId: 10, commandId: 'command_rematch_guess' });
+    await finishedPromise;
+    await emit(a, 'match:rematch', { roomId: room.id, accept: true, commandId: 'command_rematch_accept_a' });
+    await emit(b, 'match:rematch', { roomId: room.id, accept: true, commandId: 'command_rematch_accept_b' });
+    const lobbyPromise = waitForWhere(a, 'room:snapshot', value => value.status === 'lobby');
+    assert.equal((await emit(c, 'room:leave', { roomId: room.id, commandId: 'command_rematch_leave_c' })).ok, true);
+    const lobby = await lobbyPromise;
+    assert.equal(lobby.players.length, 2);
+    assert.equal(lobby.match, null);
+  });
+
   it('stores a finished match even when a round player has since left the room', { timeout: 5_000 }, () => {
     const dbPath = join(tmpdir(), `steamguess-record-${randomUUID()}.sqlite`);
     cleanup.push(async () => { for (const suffix of ['', '-wal', '-shm']) rmSync(dbPath + suffix, { force: true }); });

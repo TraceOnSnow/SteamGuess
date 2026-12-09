@@ -28,6 +28,17 @@ const DEFAULT_SETTINGS = {
   currency: 'CNY',
 };
 
+/** Back to the lobby once every player in a finished room has accepted a rematch. */
+function startRematchIfAgreed(room) {
+  if (!room.players.every(value => value.rematch)) return;
+  room.status = 'lobby';
+  room.match = null;
+  for (const value of room.players) {
+    value.ready = false;
+    value.rematch = false;
+  }
+}
+
 function publicGame(game) {
   return {
     appId: game.appId,
@@ -553,6 +564,8 @@ export function createMultiplayerServer(httpServer, {
           return { playerId: player.id, transition, deleted: true };
         }
         if (room.hostPlayerId === player.id) room.hostPlayerId = room.players[0].id;
+        // The players still here may all have accepted a rematch already.
+        if (room.status === 'finished') startRematchIfAgreed(room);
         store.bump(room);
         return { playerId: player.id, transition, deleted: false };
       });
@@ -729,14 +742,7 @@ export function createMultiplayerServer(httpServer, {
           return { response: fail('INVALID_ROOM_STATE', 'The match is not finished.') };
         }
         player.rematch = data.accept;
-        if (room.players.every(value => value.rematch)) {
-          room.status = 'lobby';
-          room.match = null;
-          for (const value of room.players) {
-            value.ready = false;
-            value.rematch = false;
-          }
-        }
+        startRematchIfAgreed(room);
         store.bump(room);
         return { response: ok({}, room.revision), changed: true };
       });
