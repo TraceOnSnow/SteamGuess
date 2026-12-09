@@ -28,6 +28,16 @@ const DEFAULT_SETTINGS = {
   currency: 'CNY',
 };
 
+// During a round the page loads the screenshots from this server rather than from their original
+// address. Only images listed in the catalog, from these hosts, are fetched.
+const SCREENSHOT_ROUTE = /^\/api\/multiplayer\/rooms\/(room_[0-9a-f-]{36})\/rounds\/(round_[0-9a-f-]{36})\/screenshots\/(\d{1,2})$/;
+const SCREENSHOT_HOSTS = new Set(['shared.akamai.steamstatic.com', 'cdn.cloudflare.steamstatic.com']);
+const SCREENSHOT_MAX_BYTES = 5 * 1024 * 1024;
+const SCREENSHOT_CACHE_ENTRIES = 32;
+const SCREENSHOT_TIMEOUT_MS = 10_000;
+
+const screenshotPath = (roomId, roundId, index) => `/api/multiplayer/rooms/${roomId}/rounds/${roundId}/screenshots/${index}`;
+
 function publicGame(game) {
   return {
     appId: game.appId,
@@ -69,6 +79,7 @@ export function createMultiplayerServer(httpServer, {
   roomStore: roomStoreOption,
   redisUrl,
   redisPrefix = process.env.STEAMGUESS_REDIS_PREFIX || 'steamguess:multiplayer',
+  fetchScreenshot = fetch,
 } = {}) {
   const catalog = catalogOverride ?? loadCatalog(rootDir);
   const catalogById = new Map(catalog.map(game => [game.appId, game]));
@@ -204,7 +215,8 @@ export function createMultiplayerServer(httpServer, {
         startedAt: room.activeRound.startedAt,
         endsAt: room.activeRound.endsAt,
         results: resultsFor(room, room.activeRound.id, viewerRound?.guesses, room.activeRound.answerAppId),
-        screenshotUrls: catalogById.get(room.activeRound.answerAppId)?.hints?.screenshotUrls ?? [],
+        screenshotUrls: (catalogById.get(room.activeRound.answerAppId)?.hints?.screenshotUrls ?? [])
+          .map((_, index) => screenshotPath(room.id, room.activeRound.id, index)),
       } : null,
       lastRound: lastRound ? {
         roomId: room.id, roundId: lastRound.id, winnerPlayerId: lastRound.winnerPlayerId,
@@ -867,9 +879,74 @@ export function createMultiplayerServer(httpServer, {
   }, 60_000);
   cleanupTimer.unref();
 
+  // Most recently used images, shared by every room (the same round is viewed by all its players).
+  const screenshotCache = new Map();
+
+  async function loadScreenshot(url) {
+    const cached = screenshotCache.get(url);
+    if (cached) {
+      screenshotCache.delete(url);
+      screenshotCache.set(url, cached);
+      return cached;
+    }
+    const pending = (async () => {
+      const upstream = await fetchScreenshot(url, { redirect: 'error', signal: AbortSignal.timeout(SCREENSHOT_TIMEOUT_MS) });
+      const type = upstream.headers.get('content-type') ?? '';
+      if (!upstream.ok || !/^image\/(jpeg|png|webp|gif)$/.test(type.split(';')[0].trim())) throw new Error('Unusable screenshot response');
+      if (Number(upstream.headers.get('content-length') ?? 0) > SCREENSHOT_MAX_BYTES) throw new Error('Screenshot too large');
+      const body = Buffer.from(await upstream.arrayBuffer());
+      if (body.length > SCREENSHOT_MAX_BYTES) throw new Error('Screenshot too large');
+      return { type: type.split(';')[0].trim(), body };
+    })();
+    screenshotCache.set(url, pending);
+    while (screenshotCache.size > SCREENSHOT_CACHE_ENTRIES) screenshotCache.delete(screenshotCache.keys().next().value);
+    pending.catch(() => { if (screenshotCache.get(url) === pending) screenshotCache.delete(url); });
+    return pending;
+  }
+
+  /** Serves a round's screenshot by position. Returns false for any other request. */
+  async function serveScreenshot(request, response) {
+    const match = SCREENSHOT_ROUTE.exec(new URL(request.url ?? '/', 'http://localhost').pathname);
+    if (!match) return false;
+    const [, roomId, roundId, position] = match;
+    const notFound = () => {
+      response.statusCode = 404;
+      response.setHeader('Cache-Control', 'no-store');
+      response.end();
+      return true;
+    };
+    if (request.method !== 'GET' && request.method !== 'HEAD') {
+      response.statusCode = 405;
+      response.setHeader('Allow', 'GET, HEAD');
+      response.end();
+      return true;
+    }
+    try {
+      await ensureReady();
+      const room = await store.findById(roomId);
+      const round = room?.activeRound?.id === roundId ? room.activeRound : room?.match?.rounds.find(r => r.id === roundId);
+      const url = round && catalogById.get(round.answerAppId)?.hints?.screenshotUrls?.[Number(position)];
+      if (!url) return notFound();
+      const parsed = new URL(url);
+      if (parsed.protocol !== 'https:' || !SCREENSHOT_HOSTS.has(parsed.hostname)) return notFound();
+      const image = await loadScreenshot(url);
+      response.statusCode = 200;
+      response.setHeader('Content-Type', image.type);
+      response.setHeader('Content-Length', String(image.body.length));
+      response.setHeader('Cache-Control', 'private, max-age=3600');
+      response.end(request.method === 'HEAD' ? undefined : image.body);
+    } catch {
+      response.statusCode = 502;
+      response.setHeader('Cache-Control', 'no-store');
+      response.end();
+    }
+    return true;
+  }
+
   return {
     io,
     ready,
+    serveScreenshot,
     health: () => ({
       status: initializationError ? 'error' : store ? 'ok' : 'starting',
       roomStore: store?.kind ?? storeConfig.kind,

@@ -24,13 +24,22 @@ const testCatalog = [10, 30].map((appId, index) => ({
   reviews: { total: 100 + index, positive: 90 + index, negative: 10 },
   tags: { developers: [`Test Dev ${appId}`], publishers: [`Test Pub ${appId}`], userTags: [`Test Tag ${appId}`] },
   difficulty: { score: index * 25, level: index === 0 ? 'easy' : 'normal', source: 'manual' },
-  hints: { screenshotUrls: [`https://example.com/scene-${index}.jpg`] },
+  hints: { screenshotUrls: [`https://shared.akamai.steamstatic.com/test/scene-${index}.jpg`] },
 }));
 function emit(socket, event, payload) { return new Promise(resolve => socket.emit(event, payload, resolve)); }
+const upstreamFetches = [];
+async function fakeFetch(url) {
+  upstreamFetches.push(String(url));
+  return new Response(Buffer.from(`image ${url}`), { status: 200, headers: { 'content-type': 'image/jpeg', etag: '"upstream"' } });
+}
 async function fixture(options = {}) {
-  const http = createServer((_, response) => response.end('ok'));
+  let multiplayer;
+  const http = createServer(async (request, response) => {
+    if (await multiplayer.serveScreenshot(request, response)) return;
+    response.end('ok');
+  });
   const dbPath = join(tmpdir(), `steamguess-mp-${randomUUID()}.sqlite`);
-  const multiplayer = createMultiplayerServer(http, { rootDir: process.cwd(), dbPath, catalog: testCatalog, random: () => 0, countdownMs: 5, nextRoundDelayMs: 5, disconnectGraceMs: 15, roomStore: 'memory', ...options });
+  multiplayer = createMultiplayerServer(http, { rootDir: process.cwd(), dbPath, catalog: testCatalog, random: () => 0, countdownMs: 5, nextRoundDelayMs: 5, disconnectGraceMs: 15, roomStore: 'memory', fetchScreenshot: fakeFetch, ...options });
   await multiplayer.ready;
   await new Promise(resolve => http.listen(0, '127.0.0.1', resolve));
   const { port } = http.address();
@@ -40,7 +49,7 @@ async function fixture(options = {}) {
     if (http.listening) await new Promise(resolve => http.close(resolve));
     for (const suffix of ['', '-wal', '-shm']) rmSync(dbPath + suffix, { force: true });
   });
-  return { connect, dbPath, multiplayer };
+  return { connect, dbPath, multiplayer, port };
 }
 function waitFor(socket, event) { return new Promise(resolve => socket.once(event, resolve)); }
 function waitForWhere(socket, event, predicate) { return new Promise(resolve => { const listener = value => { if (!predicate(value)) return; socket.off(event, listener); resolve(value); }; socket.on(event, listener); }); }
@@ -80,7 +89,7 @@ describe('multiplayer server', () => {
   });
 
   it('runs a server-authoritative 1v1 round without leaking the answer', async () => {
-    const { connect, dbPath, multiplayer } = await fixture(); const a = connect(); let b = connect(); cleanup.push(async () => { a.close(); b.close(); });
+    const { connect, dbPath, multiplayer, port } = await fixture(); const a = connect(); let b = connect(); cleanup.push(async () => { a.close(); b.close(); });
     assert.equal(multiplayer.health().roomStore, 'memory');
     await Promise.all([waitFor(a, 'connect'), waitFor(b, 'connect')]);
     const created = await emit(a, 'room:create', { playerId: 'player_test_alpha_123', displayName: 'A', settings: { difficulty: 'normal', bestOf: 1, roundTimeSeconds: 120 }, commandId: 'command_create_a' });
@@ -99,7 +108,22 @@ describe('multiplayer server', () => {
     const countdown = await countdownPromise; assert.equal(countdown.activeRound, null); assert.ok(countdown.countdownEndsAt);
     const snapshot = await snapshotPromise;
     assert.equal(snapshot.status, 'playing'); assert.ok(snapshot.activeRound.id); assert.equal(JSON.stringify(snapshot).includes('answerAppId'), false);
-    assert.deepEqual(snapshot.activeRound.screenshotUrls, testCatalog[0].hints.screenshotUrls);
+    // During the round the screenshots are loaded through the server.
+    const proxied = `/api/multiplayer/rooms/${room.id}/rounds/${snapshot.activeRound.id}/screenshots/0`;
+    assert.deepEqual(snapshot.activeRound.screenshotUrls, [proxied]);
+    assert.equal(JSON.stringify(snapshot).includes('steamstatic'), false);
+    upstreamFetches.length = 0;
+    for (let i = 0; i < 2; i++) {
+      const image = await fetch(`http://127.0.0.1:${port}${proxied}`);
+      assert.equal(image.status, 200);
+      assert.equal(image.headers.get('content-type'), 'image/jpeg');
+      assert.equal(image.headers.get('etag'), null);
+      assert.match(image.headers.get('cache-control'), /private/);
+      assert.equal(await image.text(), `image ${testCatalog[0].hints.screenshotUrls[0]}`);
+    }
+    assert.equal(upstreamFetches.length, 1); // cached
+    assert.equal((await fetch(`http://127.0.0.1:${port}${proxied.replace(/0$/, '5')}`)).status, 404);
+    assert.equal((await fetch(`http://127.0.0.1:${port}${proxied.replace(snapshot.activeRound.id, `round_${randomUUID()}`)}`)).status, 404);
     assert.equal(snapshot.lastRound, null);
     const endedPromise = waitFor(a, 'round:ended');
     const guessed = await emit(a, 'round:guess', { roomId: room.id, roundId: snapshot.activeRound.id, guessAppId: 10, commandId: 'command_guess_exact_a' });
