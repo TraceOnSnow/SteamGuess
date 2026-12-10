@@ -190,6 +190,7 @@ const zh = {
     errors: {
       ROOM_NOT_FOUND: '没有找到这个房间。',
       ROOM_FULL: '房间已满。',
+      ROOM_IN_PROGRESS: '这个房间正在比赛，请等本场结束后再加入。',
       NOT_HOST: '只有房主可以操作。',
       INVALID_ROOM_STATE: '当前状态下不能这样操作。',
       GUESS_DUPLICATE: '这款游戏你已经猜过了。',
@@ -394,6 +395,7 @@ const en: typeof zh = {
     errors: {
       ROOM_NOT_FOUND: 'No room with that code.',
       ROOM_FULL: 'That room is full.',
+      ROOM_IN_PROGRESS: 'A match is in progress. Join when it ends.',
       NOT_HOST: 'Only the host can do that.',
       INVALID_ROOM_STATE: 'That is not possible right now.',
       GUESS_DUPLICATE: 'You already guessed that game.',
