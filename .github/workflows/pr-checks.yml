@@ -1,0 +1,37 @@
+name: PR checks
+
+# Lint, type check and tests for pull requests only. Publishing and
+# deployment stay in deploy-production.yml (push to main); this workflow
+# uses no secrets and cannot deploy.
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pr-checks-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: npm ci
+      - name: Lint
+        run: npm run lint
+      - name: Type check
+        run: npx tsc -b
+      - name: Tests
+        run: npm test
+      - name: Data pipeline tests
+        run: npm run test:data
