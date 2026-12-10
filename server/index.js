@@ -53,6 +53,7 @@ const server = createServer(async (request, response) => {
     });
   }
 
+  if (multiplayer && await multiplayer.serveScreenshot(request, response)) return;
   if ((request.url ?? '').startsWith('/api/')) return api(request, response);
   const url = new URL(request.url ?? '/', 'http://localhost');
   let pathname;
