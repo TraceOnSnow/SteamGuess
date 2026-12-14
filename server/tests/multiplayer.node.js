@@ -8,7 +8,7 @@ import { randomUUID } from 'node:crypto';
 import { io as createClient } from 'socket.io-client';
 import { createMultiplayerServer } from '../multiplayer/index.js';
 import { difficultyPool } from '../multiplayer/catalog.js';
-import { settingsSchema } from '../multiplayer/protocol.js';
+import { createSchema, guessSchema, resumeSchema, settingsSchema } from '../multiplayer/protocol.js';
 import { openDatabase, recordMultiplayerMatch } from '../database.js';
 
 const cleanup = [];
@@ -297,5 +297,23 @@ describe('multiplayer server', () => {
     });
     assert.equal(db.prepare('SELECT COUNT(*) AS count FROM multiplayer_round_players').get().count, 7);
     db.close();
+  });
+});
+
+describe('multiplayer payloads', () => {
+  const base = { playerId: 'player_payload_123', commandId: 'command_payload' };
+  it('drops control characters from display names', () => {
+    assert.equal(createSchema.parse({ ...base, displayName: ' Ann\u0000\n\u001b[31m ' }).displayName, 'Ann[31m');
+    assert.equal(createSchema.safeParse({ ...base, displayName: '\u0007\t' }).success, false);
+    assert.equal(createSchema.parse({ ...base, displayName: '玩家 🎮' }).displayName, '玩家 🎮');
+  });
+  it('accepts only ids in the shape the server issues', () => {
+    const roomId = `room_${randomUUID()}`;
+    const roundId = `round_${randomUUID()}`;
+    assert.equal(guessSchema.safeParse({ commandId: 'command_guess', roomId, roundId, guessAppId: 10 }).success, true);
+    assert.equal(guessSchema.safeParse({ commandId: 'command_guess', roomId: 'room_../../x', roundId, guessAppId: 10 }).success, false);
+    assert.equal(guessSchema.safeParse({ commandId: 'command_guess', roomId, roundId: 'round_whatever', guessAppId: 10 }).success, false);
+    assert.equal(resumeSchema.safeParse({ roomCode: 'ABCDE', playerId: 'someone-else', resumeToken: 'a'.repeat(43) }).success, false);
+    assert.equal(resumeSchema.safeParse({ roomCode: 'ABCDE', playerId: base.playerId, resumeToken: 'a'.repeat(43) }).success, true);
   });
 });
