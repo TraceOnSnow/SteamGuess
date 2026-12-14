@@ -298,4 +298,55 @@ describe('multiplayer server', () => {
     assert.equal(db.prepare('SELECT COUNT(*) AS count FROM multiplayer_round_players').get().count, 7);
     db.close();
   });
+
+  it('only proxies catalog screenshots from the Steam image hosts', { timeout: 5_000 }, async () => {
+    const good = 'https://shared.akamai.steamstatic.com/test/good.jpg';
+    const urls = [
+      good,
+      'http://shared.akamai.steamstatic.com/test/plain-http.jpg',
+      'https://example.com/test/other-host.jpg',
+      'https://cdn.cloudflare.steamstatic.com/test/not-an-image.jpg',
+      'https://cdn.cloudflare.steamstatic.com/test/too-large.jpg',
+      'https://cdn.cloudflare.steamstatic.com/test/declared-too-large.jpg',
+    ];
+    const catalog = testCatalog.map(game => game.appId === 10 ? { ...game, hints: { screenshotUrls: urls } } : game);
+    const fetched = [];
+    const fetchScreenshot = async (url, options) => {
+      fetched.push(String(url));
+      assert.equal(options.redirect, 'error');
+      if (url.endsWith('not-an-image.jpg')) return new Response('<html>', { status: 200, headers: { 'content-type': 'text/html' } });
+      if (url.endsWith('too-large.jpg') && !url.includes('declared')) return new Response(Buffer.alloc(5 * 1024 * 1024 + 1), { status: 200, headers: { 'content-type': 'image/jpeg' } });
+      if (url.endsWith('declared-too-large.jpg')) return new Response('x', { status: 200, headers: { 'content-type': 'image/jpeg', 'content-length': String(6 * 1024 * 1024) } });
+      return new Response('jpeg', { status: 200, headers: { 'content-type': 'image/jpeg' } });
+    };
+    const { connect, port } = await fixture({ catalog, fetchScreenshot });
+    const a = connect(); const b = connect(); cleanup.push(async () => { a.close(); b.close(); });
+    await Promise.all([waitFor(a, 'connect'), waitFor(b, 'connect')]);
+    const created = await emit(a, 'room:create', { playerId: 'player_proxy_alpha_123', displayName: 'A', settings: { difficulty: 'normal', bestOf: 1, roundTimeSeconds: 120 }, commandId: 'command_proxy_create' });
+    const room = created.data.room;
+    await emit(b, 'room:join', { playerId: 'player_proxy_bravo_456', roomCode: room.code, displayName: 'B', commandId: 'command_proxy_join' });
+    await emit(a, 'lobby:set-ready', { roomId: room.id, ready: true, commandId: 'command_proxy_ready_a' });
+    await emit(b, 'lobby:set-ready', { roomId: room.id, ready: true, commandId: 'command_proxy_ready_b' });
+    const playing = waitForWhere(a, 'room:snapshot', value => value.status === 'playing');
+    await emit(a, 'match:start', { roomId: room.id, commandId: 'command_proxy_start' });
+    const snapshot = await playing;
+    assert.equal(snapshot.activeRound.screenshotUrls.length, urls.length);
+    const status = async (path, init) => (await fetch(`http://127.0.0.1:${port}${path}`, init)).status;
+    const [ok, plainHttp, otherHost, notImage, tooLarge, declaredTooLarge] = snapshot.activeRound.screenshotUrls;
+    assert.equal(await status(ok), 200);
+    assert.equal(await status(ok, { method: 'POST' }), 405);
+    assert.equal(await status(plainHttp), 404);
+    assert.equal(await status(otherHost), 404);
+    assert.equal(await status(notImage), 502);
+    assert.equal(await status(tooLarge), 502);
+    assert.equal(await status(declaredTooLarge), 502);
+    assert.equal(await status(ok.replace(room.id, `room_${randomUUID()}`)), 404);
+    // Neither the plain-http address nor the foreign host was ever requested.
+    assert.deepEqual(fetched.filter(url => url.includes('plain-http') || url.includes('example.com')), []);
+    // A failed image is not cached: the next request goes upstream again.
+    const before = fetched.length;
+    assert.equal(await status(notImage), 502);
+    assert.equal(fetched.length, before + 1);
+  });
 });
+
