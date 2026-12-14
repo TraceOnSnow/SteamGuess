@@ -49,7 +49,7 @@ function tokenHash(value) {
   return createHash('sha256').update(value).digest('hex');
 }
 
-function createRoom({ playerId, displayName, settings, pool, socketId, now }) {
+function createRoom({ playerId, displayName, settings, socketId, now }) {
   const resumeToken = token();
   const room = {
     id: `room_${randomUUID()}`,
@@ -58,7 +58,6 @@ function createRoom({ playerId, displayName, settings, pool, socketId, now }) {
     revision: 1,
     hostPlayerId: playerId,
     settings,
-    pool,
     players: [{
       id: playerId,
       displayName,
@@ -89,6 +88,8 @@ function encodeRoom(room) {
 function decodeRoom(value) {
   if (!value) return null;
   const room = JSON.parse(value);
+  // Rooms written by earlier versions carried a copy of their answer pool; it is derived from the settings now.
+  delete room.pool;
   room.commandResults = new Map(Array.isArray(room.commandResults) ? room.commandResults : []);
   return room;
 }

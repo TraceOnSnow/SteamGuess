@@ -82,7 +82,11 @@ const server = createServer(async (request, response) => {
   createReadStream(file).pipe(response);
 });
 
-multiplayer = createMultiplayerServer(server, { rootDir, dbPath: databasePath });
+// Load tests open many rooms from one address; STEAMGUESS_MULTIPLAYER_LIMITS=off lifts the per-address limits.
+const multiplayerLimits = process.env.STEAMGUESS_MULTIPLAYER_LIMITS === 'off'
+  ? { connectionsPerAddress: 0, roomCreatesPerAddress: 0, roomJoinsPerAddress: 0, eventsPerSocket: 0, maxRooms: 0 }
+  : {};
+multiplayer = createMultiplayerServer(server, { rootDir, dbPath: databasePath, trustProxy, limits: multiplayerLimits });
 
 server.listen(port, host, () => {
   console.log(`SteamGuess server listening on http://${host}:${port}`);

@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { createAdapter } from '@socket.io/redis-adapter';
 import { createClient } from 'redis';
 import { Server } from 'socket.io';
+import { clientAddress, createRateLimiter } from '../api.js';
 import { openDatabase, recordMultiplayerMatch } from '../database.js';
 import { difficultyPool, loadCatalog } from './catalog.js';
 import { compareGames, createMatchEngine } from './matchEngine.js';
@@ -47,6 +48,16 @@ const SCREENSHOT_MAX_BYTES = 5 * 1024 * 1024;
 const SCREENSHOT_CACHE_ENTRIES = 32;
 const SCREENSHOT_TIMEOUT_MS = 10_000;
 
+// Per client address unless noted. A party on one home network stays well inside these.
+const DEFAULT_LIMITS = {
+  connectionsPerAddress: 20,
+  roomCreatesPerAddress: 10, roomCreateWindowMs: 10 * 60_000,
+  roomJoinsPerAddress: 30, roomJoinWindowMs: 60_000,
+  // Per connection, every event together; guesses also have their own limit below.
+  eventsPerSocket: 60, eventWindowMs: 10_000,
+  maxRooms: 1_000,
+};
+
 const screenshotPath = (roomId, roundId, index) => `/api/multiplayer/rooms/${roomId}/rounds/${roundId}/screenshots/${index}`;
 
 function publicGame(game) {
@@ -91,9 +102,21 @@ export function createMultiplayerServer(httpServer, {
   redisUrl,
   redisPrefix = process.env.STEAMGUESS_REDIS_PREFIX || 'steamguess:multiplayer',
   fetchScreenshot = fetch,
+  trustProxy = false,
+  limits: limitOverrides = {},
 } = {}) {
   const catalog = catalogOverride ?? loadCatalog(rootDir);
   const catalogById = new Map(catalog.map(game => [game.appId, game]));
+  const pools = new Map();
+  const poolFor = difficulty => {
+    if (!pools.has(difficulty)) pools.set(difficulty, difficultyPool(catalog, difficulty));
+    return pools.get(difficulty);
+  };
+  const limits = { ...DEFAULT_LIMITS, ...limitOverrides };
+  const createLimiter = createRateLimiter({ limit: limits.roomCreatesPerAddress, windowMs: limits.roomCreateWindowMs, now });
+  const joinLimiter = createRateLimiter({ limit: limits.roomJoinsPerAddress, windowMs: limits.roomJoinWindowMs, now });
+  const eventLimiter = createRateLimiter({ limit: limits.eventsPerSocket, windowMs: limits.eventWindowMs, now });
+  const connectionsByAddress = new Map();
   const storeConfig = resolveRoomStore({ roomStore: roomStoreOption, redisUrl });
   const io = new Server(httpServer, {
     path: '/socket.io',
@@ -162,6 +185,20 @@ export function createMultiplayerServer(httpServer, {
     } catch {
       next(new Error('Multiplayer room store is unavailable.'));
     }
+  });
+
+  io.use((socket, next) => {
+    const address = clientAddress({ headers: socket.handshake.headers, socket: { remoteAddress: socket.conn.remoteAddress } }, trustProxy);
+    const open = connectionsByAddress.get(address) ?? 0;
+    if (limits.connectionsPerAddress > 0 && open >= limits.connectionsPerAddress) return next(new Error('Too many connections.'));
+    connectionsByAddress.set(address, open + 1);
+    socket.data.address = address;
+    socket.once('disconnect', () => {
+      const remaining = (connectionsByAddress.get(address) ?? 1) - 1;
+      if (remaining > 0) connectionsByAddress.set(address, remaining);
+      else connectionsByAddress.delete(address);
+    });
+    next();
   });
 
   function runInBackground(operation) {
@@ -352,7 +389,7 @@ export function createMultiplayerServer(httpServer, {
     room.nextRoundStartsAt = null;
     room.status = 'playing';
     room.match.roundNumber += 1;
-    engine.startRound(room);
+    engine.startRound(room, poolFor(room.settings.difficulty));
     store.bump(room);
     return { changed: true, playing: true };
   }
@@ -490,8 +527,12 @@ export function createMultiplayerServer(httpServer, {
     else emitSnapshots(mutation.room);
   }
 
+  const RATE_LIMITED = () => fail('RATE_LIMITED', 'Too many requests. Please wait a moment.');
+
   function register(socket, event, schema, handler) {
     socket.on(event, async (payload, ack = () => {}) => {
+      if (typeof ack !== 'function') return;
+      if (!eventLimiter.consume(socket.id).allowed) return ack(RATE_LIMITED());
       const parsed = schema.safeParse(payload);
       if (!parsed.success) return ack(fail('INVALID_PAYLOAD', 'Invalid request payload.'));
       try {
@@ -506,12 +547,15 @@ export function createMultiplayerServer(httpServer, {
 
   io.on('connection', socket => {
     register(socket, 'room:create', createSchema, async (data, ack) => {
+      if (!createLimiter.consume(socket.data.address).allowed) return ack(RATE_LIMITED());
+      if (limits.maxRooms > 0 && store.roomCount >= limits.maxRooms) {
+        return ack(fail('SERVER_BUSY', 'Too many rooms are open right now. Please try again later.'));
+      }
       const settings = { ...DEFAULT_SETTINGS, ...data.settings };
       const created = await store.create({
         playerId: data.playerId,
         displayName: data.displayName,
         settings,
-        pool: difficultyPool(catalog, settings.difficulty),
         socketId: socket.id,
       });
       await attachSocket(created.room, created.player, socket);
@@ -523,6 +567,7 @@ export function createMultiplayerServer(httpServer, {
     });
 
     register(socket, 'room:join', joinSchema, async (data, ack) => {
+      if (!joinLimiter.consume(socket.data.address).allowed) return ack(RATE_LIMITED());
       const located = await store.findByCode(data.roomCode);
       if (!located) return ack(fail('ROOM_NOT_FOUND', 'Room not found.'));
       const mutation = await store.mutate(located.id, room => {
@@ -543,6 +588,8 @@ export function createMultiplayerServer(httpServer, {
       emitSnapshots(mutation.room);
     });
 
+    // Resuming needs the player's secret token and answers alike for a wrong code or token,
+    // so it is not counted with joins; the page retries it every few seconds after a reconnect.
     register(socket, 'room:resume', resumeSchema, async (data, ack) => {
       const located = await store.findByCode(data.roomCode);
       if (!located) return ack(fail('RESUME_TOKEN_INVALID', 'Unable to resume this room.'));
@@ -627,7 +674,6 @@ export function createMultiplayerServer(httpServer, {
           return { response: fail('INVALID_SETTINGS', 'Maximum players cannot be lower than the current player count.') };
         }
         room.settings = data.settings;
-        room.pool = difficultyPool(catalog, data.settings.difficulty);
         store.bump(room);
         return { response: ok({}, room.revision), changed: true };
       });
@@ -651,7 +697,7 @@ export function createMultiplayerServer(httpServer, {
         ) {
           return { response: fail('INVALID_ROOM_STATE', 'At least two players must be ready.') };
         }
-        if (!room.pool.length) return { response: fail('EMPTY_ANSWER_POOL', 'This difficulty has no playable games.') };
+        if (!poolFor(room.settings.difficulty).length) return { response: fail('EMPTY_ANSWER_POOL', 'This difficulty has no playable games.') };
         room.match = {
           id: `match_${randomUUID()}`,
           roundNumber: 0,
