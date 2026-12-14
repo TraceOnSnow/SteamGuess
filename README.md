@@ -98,6 +98,6 @@ This runs lint, client and server tests, the data-tool tests, a production build
 
 ## Deployment
 
-`Dockerfile` builds a single image; `compose.yaml` and `compose.production.yaml` run it with Redis. `.github/workflows/deploy-production.yml` builds and deploys on push. Configuration is in `.env.example`; every variable is optional. Runtime data lives in `data/runtime/steamguess.sqlite` (back it up with `npm run db:backup`).
+`Dockerfile` builds a single image; `compose.yaml` and `compose.production.yaml` run it with Redis. `.github/workflows/deploy-production.yml` builds and deploys on push. Configuration is in `.env.example`; every variable is optional. Runtime data lives in `data/runtime/steamguess.sqlite` (back it up with `npm run db:backup`). In the container, run `docker compose -f compose.production.yaml exec steamguess npm run db:backup`; copies go to `data/backups/` in the same volume, so copy them off the host as well.
 
 Not affiliated with Valve. Game images belong to their owners.
