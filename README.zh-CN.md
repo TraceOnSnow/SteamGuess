@@ -98,6 +98,6 @@ npm run release:check
 
 ## 部署
 
-`Dockerfile` 构建单个镜像；`compose.yaml` 和 `compose.production.yaml` 连同 Redis 一起运行。`.github/workflows/deploy-production.yml` 在推送时构建并部署。配置项见 `.env.example`，全部可选。运行数据在 `data/runtime/steamguess.sqlite`，用 `npm run db:backup` 备份。
+`Dockerfile` 构建单个镜像；`compose.yaml` 和 `compose.production.yaml` 连同 Redis 一起运行。`.github/workflows/deploy-production.yml` 在推送时构建并部署。配置项见 `.env.example`，全部可选。运行数据在 `data/runtime/steamguess.sqlite`，用 `npm run db:backup` 备份。容器里运行 `docker compose -f compose.production.yaml exec steamguess npm run db:backup`，备份写到同一个卷的 `data/backups/`，还需要另外复制到主机以外。
 
 本项目与 Valve 无关，游戏图片归各自权利人所有。
