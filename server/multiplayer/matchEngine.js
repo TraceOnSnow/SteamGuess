@@ -5,9 +5,9 @@ export { compareGames };
 
 export function createMatchEngine({ catalog, random = Math.random, now = () => Date.now(), onRoundEnd }) {
   return {
-    startRound(room) {
-      const pool = room.pool;
-      if (!pool.length) throw new Error('The selected answer pool is empty.');
+    /** pool: the games this room can draw from (see difficultyPool). */
+    startRound(room, pool) {
+      if (!pool?.length) throw new Error('The selected answer pool is empty.');
       const previousAnswer = room.match?.rounds.at(-1)?.answerAppId;
       const choices = pool.length > 1 && previousAnswer ? pool.filter(game => game.appId !== previousAnswer) : pool;
       const answer = choices[Math.floor(random() * choices.length)];

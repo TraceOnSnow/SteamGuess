@@ -44,13 +44,13 @@ describe('published snapshot', () => {
     const outside = catalog.find(row => !row.difficulty);
     const pool = difficultyPool(catalog, 'beginner');
     const engine = createMatchEngine({ catalog, random: () => 0, onRoundEnd: () => null });
-    const room = { pool, settings: { difficulty: 'beginner', roundTimeSeconds: 120, currency: 'USD' }, players: [{ id: 'test' }] };
-    engine.startRound(room);
+    const room = { settings: { difficulty: 'beginner', roundTimeSeconds: 120, currency: 'USD' }, players: [{ id: 'test' }] };
+    engine.startRound(room, pool);
     assert.ok(pool.some(row => row.appId === room.activeRound.answerAppId));
     const result = engine.guess(room, 'test', outside.appId);
     assert.equal(result.error, undefined);
     assert.equal(result.feedback.isCorrect, false);
     assert.equal(result.guessesUsed, 1);
-    assert.throws(() => engine.startRound({ ...room, pool: [] }), /answer pool is empty/);
+    assert.throws(() => engine.startRound({ ...room }, []), /answer pool is empty/);
   });
 });

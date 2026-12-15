@@ -55,7 +55,7 @@ function startedAtOf(value, now = Date.now()) {
   return new Date(time).toISOString();
 }
 
-function clientAddress(request, trustProxy) {
+export function clientAddress(request, trustProxy) {
   if (trustProxy) {
     const forwarded = request.headers['x-forwarded-for'];
     const first = Array.isArray(forwarded) ? forwarded[0] : forwarded?.split(',')[0];
@@ -82,10 +82,10 @@ function createCatalogReader(rootDir) {
   };
 }
 
-export function createRateLimiter({ limit, windowMs }) {
+export function createRateLimiter({ limit, windowMs, now: clock = () => Date.now() }) {
   const entries = new Map();
   return {
-    consume(key, now = Date.now()) {
+    consume(key, now = clock()) {
       if (limit <= 0) return { allowed: true, limit: 0, remaining: 0, resetAt: now };
       const previous = entries.get(key);
       const entry = !previous || previous.resetAt <= now

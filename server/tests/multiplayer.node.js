@@ -10,6 +10,9 @@ import { createMultiplayerServer } from '../multiplayer/index.js';
 import { difficultyPool } from '../multiplayer/catalog.js';
 import { createSchema, guessSchema, resumeSchema, settingsSchema } from '../multiplayer/protocol.js';
 import { openDatabase, recordMultiplayerMatch } from '../database.js';
+import { MemoryRoomStore } from '../multiplayer/roomStore.js';
+
+const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 
 const cleanup = [];
 afterEach(async () => { while (cleanup.length) await cleanup.pop()(); });
@@ -299,6 +302,56 @@ describe('multiplayer server', () => {
     db.close();
   });
 
+  it('keeps room records small: the answer pool is derived, not stored', { timeout: 5_000 }, async () => {
+    const store = new MemoryRoomStore();
+    const created = await store.create({ playerId: 'player_small_alpha_123', displayName: 'A', settings: { difficulty: 'hard', maxPlayers: 4 }, socketId: null });
+    assert.equal('pool' in created.room, false);
+    assert.ok(JSON.stringify({ ...created.room, commandResults: [] }).length < 2_000);
+  });
+
+  it('limits room creation, joins, events and connections per client', { timeout: 5_000 }, async () => {
+    const { connect } = await fixture({ limits: { roomCreatesPerAddress: 2, roomJoinsPerAddress: 3, eventsPerSocket: 8, connectionsPerAddress: 3 } });
+    const a = connect(); const b = connect(); cleanup.push(async () => { a.close(); b.close(); });
+    await Promise.all([waitFor(a, 'connect'), waitFor(b, 'connect')]);
+    const create = (socket, index) => emit(socket, 'room:create', { playerId: `player_limit_${index}_12345678`, displayName: 'A', commandId: `command_limit_create_${index}` });
+    assert.equal((await create(a, 1)).ok, true);
+    assert.equal((await create(b, 2)).ok, true);
+    // The limit counts the address, not the connection.
+    assert.equal((await create(a, 3)).error.code, 'RATE_LIMITED');
+    const codes = [];
+    for (let index = 0; index < 4; index++) {
+      const joined = await emit(b, 'room:join', { playerId: 'player_limit_joiner_1', roomCode: `ZZZZ${index}`, displayName: 'B', commandId: `command_limit_join_${index}` });
+      codes.push(joined.error.code);
+    }
+    assert.deepEqual(codes, ['ROOM_NOT_FOUND', 'ROOM_NOT_FOUND', 'ROOM_NOT_FOUND', 'RATE_LIMITED']);
+    // Every event counts towards the per-connection budget, valid or not.
+    const results = [];
+    // a has sent two events so far; the budget of eight runs out on the seventh of these.
+    for (let index = 0; index < 7; index++) results.push((await emit(a, 'lobby:set-ready', { roomId: 'not-a-room', ready: true, commandId: `command_limit_ready_${index}` })).error.code);
+    assert.notEqual(results.at(-2), 'RATE_LIMITED');
+    assert.equal(results.at(-1), 'RATE_LIMITED');
+    // A third connection is accepted, a fourth from the same address is refused.
+    const c = connect(); cleanup.push(async () => { c.close(); });
+    await waitFor(c, 'connect');
+    const d = connect(); cleanup.push(async () => { d.close(); });
+    const refused = await waitFor(d, 'connect_error');
+    assert.match(refused.message, /Too many connections/);
+    // Closing a connection frees its slot.
+    a.close();
+    await delay(50);
+    const e = connect(); cleanup.push(async () => { e.close(); });
+    await waitFor(e, 'connect');
+  });
+
+  it('refuses new rooms once the server-wide room limit is reached', { timeout: 5_000 }, async () => {
+    const { connect } = await fixture({ limits: { maxRooms: 1 } });
+    const a = connect(); cleanup.push(async () => { a.close(); });
+    await waitFor(a, 'connect');
+    assert.equal((await emit(a, 'room:create', { playerId: 'player_cap_alpha_123', displayName: 'A', commandId: 'command_cap_create_1' })).ok, true);
+    const second = await emit(a, 'room:create', { playerId: 'player_cap_bravo_456', displayName: 'B', commandId: 'command_cap_create_2' });
+    assert.equal(second.error.code, 'SERVER_BUSY');
+  });
+
   it('only proxies catalog screenshots from the Steam image hosts', { timeout: 5_000 }, async () => {
     const good = 'https://shared.akamai.steamstatic.com/test/good.jpg';
     const urls = [
@@ -367,3 +420,4 @@ describe('multiplayer payloads', () => {
     assert.equal(resumeSchema.safeParse({ roomCode: 'ABCDE', playerId: base.playerId, resumeToken: 'a'.repeat(43) }).success, true);
   });
 });
+

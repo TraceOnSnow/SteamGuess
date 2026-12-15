@@ -2,7 +2,13 @@ services:
   redis:
     image: redis:7-alpine
     restart: unless-stopped
-    command: ["redis-server", "--save", "", "--appendonly", "no"]
+    # Rooms are temporary; a memory cap keeps a flood of them from starving the host.
+    command: ["redis-server", "--save", "", "--appendonly", "no", "--maxmemory", "256mb", "--maxmemory-policy", "noeviction"]
+    logging: &logging
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 5s
@@ -16,6 +22,15 @@ services:
     depends_on:
       redis:
         condition: service_healthy
+    logging: *logging
+    mem_limit: 768m
+    # The app only writes to the data volume; /tmp holds temporary database snapshots during backups.
+    read_only: true
+    tmpfs:
+      - /tmp:size=64m
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
     ports:
       - "127.0.0.1:4173:4173"
     environment:
