@@ -91,6 +91,40 @@ describe('HTTP API', () => {
     db.close();
   });
 
+  it('keeps a session owned by the player who started it', async () => {
+    const root = tempRoot();
+    const dbPath = join(root, 'runtime.sqlite');
+    const handler = createApiHandler({ rootDir: root, dbPath });
+    const invoke = invoker(handler);
+    const body = { sessionId: 'session_owned_1', playerId: 'player_owner_01', mode: 'practice', difficulty: 'easy', answerAppId: 10, outcome: 'won', guesses: 3, hintsUsed: 0, startedAt: 'x'.repeat(5_000) };
+    assert.equal((await invoke('POST', '/api/sessions/complete', body)).status, 201);
+    assert.equal((await invoke('POST', '/api/sessions/complete', { ...body, playerId: 'player_other_01', outcome: 'lost', guesses: 10 })).status, 201);
+    handler.close();
+    const db = openDatabase(dbPath);
+    const stored = db.prepare('SELECT player_id, outcome, guesses, started_at FROM game_sessions').get();
+    assert.equal(stored.player_id, 'player_owner_01');
+    assert.equal(stored.outcome, 'won');
+    assert.equal(stored.guesses, 3);
+    assert.ok(Number.isFinite(Date.parse(stored.started_at)) && stored.started_at.length < 40);
+    db.close();
+  });
+
+  it('does not return internal error details to the client', async () => {
+    const root = tempRoot();
+    // A directory cannot be opened as a database, so the first write fails inside SQLite.
+    const handler = createApiHandler({ rootDir: root, dbPath: root });
+    const originalError = console.error;
+    console.error = () => {};
+    try {
+      const response = await invoker(handler)('POST', '/api/sessions/complete', { sessionId: 'session_abcdefgh', playerId: 'player_abcdefgh', mode: 'daily', difficulty: 'hard', answerAppId: 10, outcome: 'lost' });
+      assert.equal(response.status, 500);
+      assert.deepEqual(response.body, { error: 'Internal server error.' });
+    } finally {
+      console.error = originalError;
+      handler.close();
+    }
+  });
+
   it('rate-limits writes per client address', async () => {
     const root = tempRoot();
     const handler = createApiHandler({ rootDir: root, dbPath: join(root, 'runtime.sqlite'), writeRateLimit: 1 });
@@ -109,6 +143,13 @@ describe('rate limiter', () => {
     assert.equal(limiter.consume('player', 10_100).allowed, true);
     assert.equal(limiter.consume('player', 10_200).allowed, false);
     assert.equal(limiter.consume('player', 11_001).allowed, true);
+  });
+  it('accepts only plausible session start times', () => {
+    const now = Date.parse('2026-12-01T12:00:00Z');
+    assert.equal(testHelpers.startedAtOf('2026-12-01T11:50:00.000Z', now), '2026-12-01T11:50:00.000Z');
+    for (const value of [undefined, 42, 'yesterday', '2027-01-01T00:00:00Z', '2020-01-01T00:00:00Z', `2026-12-01T11:50:00Z${' '.repeat(40)}`]) {
+      assert.equal(testHelpers.startedAtOf(value, now), new Date(now).toISOString());
+    }
   });
   it('only trusts X-Forwarded-For behind a proxy', () => {
     const request = { headers: { 'x-forwarded-for': '1.2.3.4, 5.6.7.8' }, socket: { remoteAddress: '9.9.9.9' } };

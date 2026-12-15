@@ -87,6 +87,8 @@ export default function MultiplayerPage() {
   const [clock, setClock] = useState(() => Date.now());
   const [copied, setCopied] = useState(false);
   const [confirmLeave, setConfirmLeave] = useState(false);
+  // A second click while the first create/join is on its way would open a second room.
+  const [entering, setEntering] = useState(false);
 
   const fail = (code: string) => setError(t(`mp.errors.${code}`, { defaultValue: t('mp.genericError') }));
 
@@ -162,7 +164,11 @@ export default function MultiplayerPage() {
   const nameOf = (id: string | null | undefined) => room?.players.find(player => player.id === id)?.displayName ?? '';
 
   async function enter(event: 'room:create' | 'room:join') {
-    const socket = socketRef.current; if (!socket) return;
+    const socket = socketRef.current; if (!socket || entering) return;
+    setEntering(true);
+    try { await enterRoom(socket, event); } finally { setEntering(false); }
+  }
+  async function enterRoom(socket: Socket, event: 'room:create' | 'room:join') {
     const name = displayName.trim() || t('mp.defaultName');
     setError('');
     try { localStorage.setItem(NAME_KEY, name); } catch { /* Optional preference. */ }
@@ -206,14 +212,14 @@ export default function MultiplayerPage() {
           <section className="panel">
             <h2>{t('mp.create')}</h2>
             <SettingsFields value={settings} onChange={setSettings} />
-            <button className="btn" disabled={!connected} onClick={() => void enter('room:create')}>{t('mp.create')}</button>
+            <button className="btn" disabled={!connected || entering} onClick={() => void enter('room:create')}>{t('mp.create')}</button>
           </section>
           <section className="panel">
             <h2>{t('mp.orJoin')}</h2>
             <form className="mp-join" onSubmit={event => { event.preventDefault(); void enter('room:join'); }}>
               <input className="num" aria-label={t('mp.code')} placeholder={t('mp.code')} value={roomCode} maxLength={8} autoCapitalize="characters" autoComplete="off"
                 onChange={event => setRoomCode(event.target.value.toUpperCase().replace(/[^A-Z0-9]/g, ''))} />
-              <button className="btn" disabled={!connected || roomCode.trim().length < 4}>{t('mp.join')}</button>
+              <button className="btn" disabled={!connected || entering || roomCode.trim().length < 4}>{t('mp.join')}</button>
             </form>
           </section>
         </div>

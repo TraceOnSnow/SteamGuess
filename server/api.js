@@ -1,6 +1,6 @@
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { openDatabase, saveAnswerFeedback, upsertSession } from './database.js';
+import { FeedbackRejected, openDatabase, saveAnswerFeedback, upsertSession } from './database.js';
 import { LEVELS as LEVEL_LIST } from '../shared/game-rules.js';
 
 const LEVELS = new Set(LEVEL_LIST);
@@ -44,6 +44,15 @@ function validId(value) {
 
 function validAppId(value) {
   return Number.isSafeInteger(value) && value > 0;
+}
+
+/** The client's start time, if it is a plausible ISO timestamp; otherwise the server's clock. */
+function startedAtOf(value, now = Date.now()) {
+  if (typeof value !== 'string' || value.length > 40) return new Date(now).toISOString();
+  const time = Date.parse(value);
+  // Sessions resumed from local storage can be days old, but never from the future.
+  if (!Number.isFinite(time) || time > now + 60_000 || time < now - 30 * 86_400_000) return new Date(now).toISOString();
+  return new Date(time).toISOString();
 }
 
 function clientAddress(request, trustProxy) {
@@ -158,7 +167,7 @@ export function createApiHandler({
           outcome: body.outcome,
           guesses: Math.max(0, Math.min(100, Number(body.guesses) || 0)),
           hintsUsed: Math.max(0, Math.min(10, Number(body.hintsUsed) || 0)),
-          startedAt: typeof body.startedAt === 'string' ? body.startedAt : new Date().toISOString(),
+          startedAt: startedAtOf(body.startedAt),
           finishedAt: new Date().toISOString(),
         });
         return json(response, 201, { ok: true });
@@ -172,16 +181,18 @@ export function createApiHandler({
         try {
           saveAnswerFeedback(database(), { sessionId: body.sessionId, playerId: body.playerId, appId: body.appId, verdict: body.verdict });
         } catch (error) {
-          return json(response, 409, { error: error instanceof Error ? error.message : 'Feedback was rejected.' });
+          if (!(error instanceof FeedbackRejected)) throw error;
+          return json(response, 409, { error: 'Feedback was rejected.' });
         }
         return json(response, 201, { ok: true });
       }
 
       return json(response, 404, { error: 'API endpoint not found.' });
     } catch (error) {
-      const status = error instanceof HttpError ? error.status : Number(error?.status) || 500;
-      if (status >= 500) console.error(error);
-      return json(response, status, { error: error instanceof Error ? error.message : 'Internal server error.' });
+      // Only messages written for clients are returned; anything else is logged and reported generically.
+      if (error instanceof HttpError) return json(response, error.status, { error: error.message });
+      console.error(error);
+      return json(response, 500, { error: 'Internal server error.' });
     }
   };
 
@@ -192,4 +203,4 @@ export function createApiHandler({
   return apiHandler;
 }
 
-export const testHelpers = { clientAddress };
+export const testHelpers = { clientAddress, startedAtOf };

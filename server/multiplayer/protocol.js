@@ -10,14 +10,20 @@ export const settingsSchema = z.object({
   roundTimeSeconds: z.number().int().min(30).max(600).default(120),
 }).strict();
 const playerIdSchema = z.string().regex(/^player_[A-Za-z0-9_-]{8,90}$/);
-export const createSchema = commandSchema.extend({ playerId: playerIdSchema, displayName: z.string().trim().min(1).max(32), settings: settingsSchema.optional() });
-export const joinSchema = commandSchema.extend({ playerId: playerIdSchema, roomCode: z.string().regex(/^[A-Z0-9]{4,8}$/), displayName: z.string().trim().min(1).max(32) });
-export const resumeSchema = z.object({ roomCode: z.string().regex(/^[A-Z0-9]{4,8}$/), playerId: z.string().min(8).max(100), resumeToken: z.string().min(20).max(200) });
-export const roomSchema = commandSchema.extend({ roomId: z.string().min(8).max(100) });
+// Control characters (line breaks, tabs, escapes) are dropped from names before the length check.
+const displayNameSchema = z.string().max(64).transform(value => value.replace(/\p{Cc}/gu, '').trim()).pipe(z.string().min(1).max(32));
+const roomCodeSchema = z.string().regex(/^[A-Z0-9]{4,8}$/);
+// Room and round ids are issued by the server (see roomStore.js and matchEngine.js).
+const roomIdSchema = z.string().regex(/^room_[0-9a-f-]{36}$/);
+const roundIdSchema = z.string().regex(/^round_[0-9a-f-]{36}$/);
+export const createSchema = commandSchema.extend({ playerId: playerIdSchema, displayName: displayNameSchema, settings: settingsSchema.optional() });
+export const joinSchema = commandSchema.extend({ playerId: playerIdSchema, roomCode: roomCodeSchema, displayName: displayNameSchema });
+export const resumeSchema = z.object({ roomCode: roomCodeSchema, playerId: playerIdSchema, resumeToken: z.string().regex(/^[A-Za-z0-9_-]{20,200}$/) });
+export const roomSchema = commandSchema.extend({ roomId: roomIdSchema });
 export const readySchema = roomSchema.extend({ ready: z.boolean() });
 export const settingsUpdateSchema = roomSchema.extend({ settings: settingsSchema, expectedVersion: z.number().int().nonnegative() });
-export const guessSchema = roomSchema.extend({ roundId: z.string().min(8).max(100), guessAppId: z.number().int().positive() });
-export const surrenderSchema = roomSchema.extend({ roundId: z.string().min(8).max(100) });
+export const guessSchema = roomSchema.extend({ roundId: roundIdSchema, guessAppId: z.number().int().positive().max(2 ** 31 - 1) });
+export const surrenderSchema = roomSchema.extend({ roundId: roundIdSchema });
 export const rematchSchema = roomSchema.extend({ accept: z.boolean() });
 
 export function ok(data, stateVersion) { return { ok: true, data, ...(stateVersion === undefined ? {} : { stateVersion }) }; }
