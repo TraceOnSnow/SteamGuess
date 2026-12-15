@@ -191,13 +191,22 @@ export function createMultiplayerServer(httpServer, {
     const address = clientAddress({ headers: socket.handshake.headers, socket: { remoteAddress: socket.conn.remoteAddress } }, trustProxy);
     const open = connectionsByAddress.get(address) ?? 0;
     if (limits.connectionsPerAddress > 0 && open >= limits.connectionsPerAddress) return next(new Error('Too many connections.'));
+    // A transport that closed while the store was being awaited never becomes a socket.
+    if (socket.conn.readyState !== 'open') return next(new Error('Connection closed.'));
     connectionsByAddress.set(address, open + 1);
     socket.data.address = address;
-    socket.once('disconnect', () => {
+    // Socket.IO drops a socket whose transport closes before it is connected without a
+    // 'disconnect' event, so the transport's close releases the slot as well.
+    let released = false;
+    const release = () => {
+      if (released) return;
+      released = true;
       const remaining = (connectionsByAddress.get(address) ?? 1) - 1;
       if (remaining > 0) connectionsByAddress.set(address, remaining);
       else connectionsByAddress.delete(address);
-    });
+    };
+    socket.once('disconnect', release);
+    socket.conn.once('close', release);
     next();
   });
 
