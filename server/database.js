@@ -255,6 +255,8 @@ export function upsertSession(db, session, now = new Date().toISOString()) {
       guesses = excluded.guesses,
       hints_used = excluded.hints_used,
       finished_at = excluded.finished_at
+    -- A session is only ever updated by the player who started it.
+    WHERE game_sessions.player_id IS excluded.player_id
   `).run(
     session.id,
     session.playerId,
@@ -269,6 +271,9 @@ export function upsertSession(db, session, now = new Date().toISOString()) {
   );
 }
 
+/** A verdict that does not belong to a finished session of the same player and game. */
+export class FeedbackRejected extends Error {}
+
 export function getSession(db, sessionId) {
   return db.prepare('SELECT * FROM game_sessions WHERE id = ?').get(sessionId) ?? null;
 }
@@ -276,9 +281,9 @@ export function getSession(db, sessionId) {
 /** Stores one verdict per finished session; a second tap replaces the first. */
 export function saveAnswerFeedback(db, feedback, now = new Date().toISOString()) {
   const session = getSession(db, feedback.sessionId);
-  if (!session || !session.finished_at) throw new Error('Feedback requires a completed game session.');
+  if (!session || !session.finished_at) throw new FeedbackRejected('Feedback requires a completed game session.');
   if (session.player_id !== feedback.playerId || Number(session.answer_app_id) !== feedback.appId) {
-    throw new Error('Feedback does not match the completed game session.');
+    throw new FeedbackRejected('Feedback does not match the completed game session.');
   }
   db.prepare(`
     INSERT INTO answer_feedback(session_id, player_id, app_id, verdict, created_at)

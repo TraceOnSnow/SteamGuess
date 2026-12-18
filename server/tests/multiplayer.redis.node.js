@@ -136,7 +136,6 @@ describe('Redis multiplayer room store', () => {
       playerId: 'player_fencing_alpha_123',
       displayName: 'A',
       settings: { maxPlayers: 2 },
-      pool: [],
       socketId: null,
     });
     let releaseStaleWriter;

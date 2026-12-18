@@ -11,6 +11,8 @@ WORKDIR /app
 COPY --from=build /app/dist ./dist
 COPY --from=build /app/server ./server
 COPY --from=build /app/shared ./shared
+# Database backup, run inside the container (see README).
+COPY --from=build /app/scripts/ops/backup_database.mjs ./scripts/ops/backup_database.mjs
 COPY --from=build /app/package.json /app/package-lock.json ./
 RUN npm ci --omit=dev && npm cache clean --force
 RUN mkdir -p /app/data/runtime /app/data/backups && chown -R node:node /app/data
